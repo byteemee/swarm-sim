@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Swarm Sim</title>
+<meta name="claude:search" content="A browser-based drone swarm search-and-rescue simulator. Adjust swarm size, speed, sensor range, battery, wind and survivors, then compare random search against sector sweep with live coverage stats and a chart. Similar to a lightweight multi-agent drone mission planner.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f3f5f2;--panel:#fff;--ink:#16211b;--mute:#5d6b63;--line:#d5ddd7;--accent:#0b7a5a;--cov:rgba(11,122,90,.22);--drone:#0b3d2e;--warn:#c4361f;--ok:#1b8a3a;--map:#e8eee9;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1512;--panel:#17211c;--ink:#e6efe9;--mute:#93a69b;--line:#2b3a32;--accent:#3ed9a0;--cov:rgba(62,217,160,.2);--drone:#bff5de;--warn:#ff7a62;--ok:#5fe08a;--map:#101a15;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1512;--panel:#17211c;--ink:#e6efe9;--mute:#93a69b;--line:#2b3a32;--accent:#3ed9a0;--cov:rgba(62,217,160,.2);--drone:#bff5de;--warn:#ff7a62;--ok:#5fe08a;--map:#101a15;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 "Trebuchet MS",system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:14px}
+h1{font-size:22px;margin:4px 0 2px;letter-spacing:-.3px}
+p.sub{margin:0 0 12px;color:var(--mute)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+canvas{width:100%;display:block;border-radius:6px;background:var(--map)}
+#map{aspect-ratio:1/1}
+#chart{height:90px;margin-top:6px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px}
+.stats div{text-align:center}
+.stats b{display:block;font-size:19px}
+.stats span{font-size:12px;color:var(--mute)}
+.row{display:flex;gap:8px;margin-top:10px}
+button,select{font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:10px 12px;min-height:44px}
+button.go{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:700;flex:1}
+button{flex:1}
+label{display:block;margin:10px 0 0;font-size:14px}
+label span{float:right;color:var(--mute)}
+input[type=range]{width:100%;accent-color:var(--accent)}
+select{width:100%;margin-top:4px}
+#msg{margin:8px 0 0;font-weight:700;min-height:20px}
+#last{color:var(--mute);font-size:13px;margin:6px 0 0}
+</style>
+</head>
+<body>
+<main>
+<h1>Swarm Sim</h1>
+<p class="sub">Search-and-rescue drones over a disaster area. Change the settings, run, compare.</p>
+
+<div class="card">
+<canvas id="map"></canvas>
+<div class="stats">
+<div><b id="sCov">0%</b><span>covered</span></div>
+<div><b id="sFound">0/0</b><span>found</span></div>
+<div><b id="sTime">0s</b><span>time</span></div>
+<div><b id="sAct">0</b><span>flying</span></div>
+</div>
+<canvas id="chart"></canvas>
+<div class="stats" style="grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);padding-top:8px">
+ <div><b id="sHandoffs">0</b><span>failure handoffs</span></div>
+ <div><b id="sRecovered">0%</b><span>failed work recovered</span></div>
+ <div><b id="sBattery">0%</b><span>fleet battery used</span></div>
+</div>
+<div class="stats" style="grid-template-columns:repeat(3,1fr)">
+ <div><b id="sCollisions">0</b><span>near-conflict events</span></div>
+ <div><b id="sDetours">0</b><span>hazard detours</span></div>
+ <div><b id="sReplans">0</b><span>route replans</span></div>
+</div>
+<div id="eventLog" style="font-size:12px;color:var(--mute);margin-top:8px;max-height:88px;overflow:auto">Mission events will appear here.</div>
+<p id="msg"></p>
+<div class="row"><button class="go" id="run">Start</button><button id="rst">Reset</button></div>
+<p id="last">No runs yet.</p>
+</div>
+
+<div class="card">
+<label>Mission scenario
+<select id="scenario">
+ <option value="custom">Custom settings</option>
+ <option value="baseline">Baseline coverage</option>
+ <option value="failure">Drone failure resilience</option>
+ <option value="hazard">Hazard navigation</option>
+ <option value="combined">Combined stress scenario</option>
+</select></label>
+<label>Search pattern
+<select id="strat"><option value="sector">Sector sweep (each drone gets a strip)</option><option value="random">Random search</option></select></label>
+<label>Drones <span id="vn"></span><input id="n" type="range" min="1" max="30" value="8"></label>
+<label>Speed (m/s) <span id="vspd"></span><input id="spd" type="range" min="2" max="15" value="6"></label>
+<label>Sensor radius (m) <span id="vsr"></span><input id="sr" type="range" min="3" max="15" value="8"></label>
+<label>Battery (seconds) <span id="vbat"></span><input id="bat" type="range" min="60" max="600" step="10" value="240"></label>
+<label>Wind drift (m/s) <span id="vwind"></span><input id="wind" type="range" min="0" max="4" step=".5" value="1"></label>
+<label>Hazard zones (fire, debris, flood) <span id="vhz"></span><input id="hz" type="range" min="0" max="6" value="2"></label>
+<label>Drone failure (% per minute) <span id="vfail"></span><input id="fail" type="range" min="0" max="10" step="0.5" value="1"></label>
+<label>Survivors <span id="vsv"></span><input id="sv" type="range" min="1" max="20" value="6"></label>
+<label>Playback speed
+<select id="pb"><option value="1">1x</option><option value="5" selected>5x</option><option value="20">20x</option></select></label>
+<label>Hazard navigation
+<select id="avoid"><option value="on" selected>Route around hazards</option><option value="off">Direct route</option></select></label>
+<label>Collision avoidance
+<select id="separation"><option value="on" selected>Maintain drone separation</option><option value="off">Independent movement</option></select></label>
+<label>New hazard event
+<select id="hazEvent"><option value="0">No new hazard</option><option value="60">Add hazard at 60 seconds</option><option value="120">Add hazard at 120 seconds</option></select></label>
+<p class="sub" style="font-size:12px;margin-top:8px">The simulator assigns failed work to available drones using distance, workload and battery reserve. Optional hazard routing and separation behavior are simplified planning models, not certified flight-control logic.</p>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const W=100,N=50,CS=W/N;
+let haz=[],cfg,grid,seen,drones,surv,t,hist,running=false,done=false,last=0;
+let handoffs=0,failedWaypointTotal=0,recoveredWaypointTotal=0,collisionEvents=0,detourCount=0,replanCount=0;
+let eventMessages=[],hazardEventAdded=false,initialFleetBattery=0,activeConflictPairs=new Set();
+const map=$('map'),cx=map.getContext('2d'),ch=$('chart'),cc=ch.getContext('2d');
+const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+['n','spd','sr','bat','wind','sv','hz','fail'].forEach(k=>{const f=()=>{$('v'+k).textContent=$(k).value};$(k).oninput=f;f()});
+
+function readCfg(){return{n:+$('n').value,spd:+$('spd').value,sr:+$('sr').value,bat:+$('bat').value,wind:+$('wind').value,sv:+$('sv').value,hz:+$('hz').value,fail:+$('fail').value,strat:$('strat').value,avoid:$('avoid').value==='on',separation:$('separation').value==='on',hazEvent:+$('hazEvent').value}}
+
+
+function logEvent(message){
+  eventMessages.unshift('T+'+Math.floor(t)+'s — '+message);
+  eventMessages=eventMessages.slice(0,7);
+  $('eventLog').innerHTML=eventMessages.map(x=>'<div>'+x+'</div>').join('');
+}
+
+function distanceToSegment(px,py,ax,ay,bx,by){
+  const vx=bx-ax,vy=by-ay,wx=px-ax,wy=py-ay,len=vx*vx+vy*vy||1;
+  const u=Math.max(0,Math.min(1,(wx*vx+wy*vy)/len));
+  return Math.hypot(px-(ax+u*vx),py-(ay+u*vy));
+}
+
+function segmentBlocked(ax,ay,bx,by,h){
+  return distanceToSegment(h.x,h.y,ax,ay,bx,by)<h.r+2;
+}
+
+function routeTarget(d,target){
+  if(!cfg.avoid||!haz.length){d.detour=null;return target;}
+  if(d.detour && d.detourFor===d.k){
+    if(Math.hypot(d.detour[0]-d.x,d.detour[1]-d.y)>1.7)return d.detour;
+    d.detour=null;
+  }
+  for(const h of haz){
+    if(segmentBlocked(d.x,d.y,target[0],target[1],h)){
+      const dx=target[0]-d.x,dy=target[1]-d.y,len=Math.hypot(dx,dy)||1;
+      const nx=-dy/len,ny=dx/len,off=h.r+4;
+      const a=[Math.max(1,Math.min(99,h.x+nx*off)),Math.max(1,Math.min(99,h.y+ny*off))];
+      const b=[Math.max(1,Math.min(99,h.x-nx*off)),Math.max(1,Math.min(99,h.y-ny*off))];
+      const da=Math.hypot(a[0]-d.x,a[1]-d.y)+Math.hypot(target[0]-a[0],target[1]-a[1]);
+      const db=Math.hypot(b[0]-d.x,b[1]-d.y)+Math.hypot(target[0]-b[0],target[1]-b[1]);
+      d.detour=da<=db?a:b;d.detourFor=d.k;detourCount++;
+      return d.detour;
+    }
+  }
+  return target;
+}
+
+function assignFailedWork(failed){
+  if(cfg.strat!=='sector')return;
+  const unfinished=failed.path.slice(failed.k);
+  if(!unfinished.length)return;
+  failedWaypointTotal+=unfinished.length;
+  const active=drones.filter(d=>d.alive&&d!==failed);
+  if(!active.length)return;
+  handoffs++;
+  for(const point of unfinished){
+    let best=null,bestScore=Infinity;
+    for(const d of active){
+      const tail=d.path.length?d.path[d.path.length-1]:[d.x,d.y];
+      const distance=Math.hypot(point[0]-tail[0],point[1]-tail[1]);
+      const workload=Math.max(0,d.path.length-d.k);
+      const batteryPenalty=(1-d.bat/Math.max(1,d.initialBat))*30;
+      let hazardPenalty=0;
+      if(cfg.avoid)for(const h of haz)if(segmentBlocked(tail[0],tail[1],point[0],point[1],h))hazardPenalty+=15;
+      const score=distance+workload*2+batteryPenalty+hazardPenalty;
+      if(score<bestScore){bestScore=score;best=d;}
+    }
+    if(best)best.path.splice(best.k,0,[point[0],point[1],true]);
+  }
+  replanCount++;
+  logEvent('Drone '+failed.id+' failed; unfinished sweep work reassigned to '+active.length+' drone(s).');
+}
+
+function failDrone(d){
+  if(!d.alive)return;
+  d.alive=false;
+  if(d.failedHandled)return;
+  d.failedHandled=true;
+  logEvent('Drone '+d.id+' unavailable.');
+  assignFailedWork(d);
+}
+
+function separationVector(d){
+  if(!cfg.separation)return [0,0];
+  let sx=0,sy=0;
+  for(const other of drones){
+    if(other===d||!other.alive)continue;
+    const dx=d.x-other.x,dy=d.y-other.y,dist=Math.hypot(dx,dy);
+    if(dist>0&&dist<4){const force=(4-dist)/4;sx+=dx/dist*force;sy+=dy/dist*force;}
+  }
+  return [sx,sy];
+}
+
+function reset(){
+  cfg=readCfg();grid=new Uint8Array(N*N);seen=0;t=0;hist=[0];done=false;running=false;
+  handoffs=0;failedWaypointTotal=0;recoveredWaypointTotal=0;collisionEvents=0;detourCount=0;replanCount=0;
+  eventMessages=[];hazardEventAdded=false;initialFleetBattery=cfg.n*cfg.bat;activeConflictPairs=new Set();
+  $('eventLog').textContent='Mission events will appear here.';
+  $('run').textContent='Start';$('msg').textContent='';
+  drones=[];
+  for(let i=0;i<cfg.n;i++){
+    const x0=i*W/cfg.n,x1=(i+1)*W/cfg.n,s=cfg.sr*1.7,k=Math.max(1,Math.ceil((x1-x0)/s)),path=[];
+    for(let j=0;j<k;j++){const x=x0+(j+.5)*(x1-x0)/k;j%2?path.push([x,2],[x,98]):path.push([x,98],[x,2])}
+    drones.push({id:i+1,x:W/2+(i-(cfg.n-1)/2)*Math.min(2,90/cfg.n),y:98,bat:cfg.bat,initialBat:cfg.bat,alive:true,tg:null,path,k:0,detour:null,detourFor:-1,failedHandled:false});
+  }
+  surv=[];for(let i=0;i<cfg.sv;i++)surv.push({x:4+Math.random()*92,y:4+Math.random()*80,found:false});
+  haz=[];for(let i=0;i<cfg.hz;i++)haz.push({x:10+Math.random()*80,y:10+Math.random()*60,r:8+Math.random()*8});
+  draw();stats();
+}
+
+function step(dt){
+  t+=dt;
+  if(!hazardEventAdded&&cfg.hazEvent>0&&t>=cfg.hazEvent){
+    haz.push({x:12+Math.random()*76,y:12+Math.random()*65,r:9+Math.random()*7});
+    hazardEventAdded=true;
+    drones.forEach(d=>{d.detour=null;d.detourFor=-1;});
+    replanCount++;
+    logEvent('A new hazard appeared; active routes recalculating.');
+  }
+
+  for(const d of drones){
+    if(!d.alive)continue;
+    let drain=1;
+    for(const h of haz)if(Math.hypot(h.x-d.x,h.y-d.y)<h.r)drain=4;
+    d.bat-=dt*drain;
+    if(Math.random()<cfg.fail/6000*dt)d.bat=0;
+    if(d.bat<=0){failDrone(d);continue;}
+
+    if(cfg.strat==='random'){
+      if(!d.tg||Math.hypot(d.tg[0]-d.x,d.tg[1]-d.y)<1.5)d.tg=[Math.random()*W,Math.random()*W];
+    }else{
+      if(d.k>=d.path.length){d.alive=false;continue;}
+      d.tg=d.path[d.k];
+      if(Math.hypot(d.tg[0]-d.x,d.tg[1]-d.y)<1.5){
+        if(d.tg[2])recoveredWaypointTotal++;
+        d.k++;
+        if(d.k>=d.path.length){d.alive=false;continue;}
+        d.tg=d.path[d.k];
+      }
+    }
+
+    const nav=routeTarget(d,d.tg);
+    const sep=separationVector(d);
+    const dx=nav[0]-d.x+sep[0]*2.2,dy=nav[1]-d.y+sep[1]*2.2;
+    const dist=Math.hypot(dx,dy)||1,m=Math.min(cfg.spd*dt,dist);
+    d.x+=dx/dist*m+cfg.wind*dt*.5;
+    d.y+=dy/dist*m;
+    d.x=Math.max(0,Math.min(W,d.x));d.y=Math.max(0,Math.min(W,d.y));
+
+    const r=cfg.sr,i0=Math.max(0,Math.floor((d.x-r)/CS)),i1=Math.min(N-1,Math.floor((d.x+r)/CS));
+    const j0=Math.max(0,Math.floor((d.y-r)/CS)),j1=Math.min(N-1,Math.floor((d.y+r)/CS));
+    for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){
+      const g=j*N+i;
+      if(!grid[g]&&Math.hypot((i+.5)*CS-d.x,(j+.5)*CS-d.y)<=r){grid[g]=1;seen++;}
+    }
+    for(const s of surv)if(!s.found&&Math.hypot(s.x-d.x,s.y-d.y)<=r)s.found=true;
+  }
+
+  // Count close approaches after all aircraft have moved this simulation slice.
+  if(cfg.separation){
+    const currentPairs=new Set();
+    for(let i=0;i<drones.length;i++)for(let j=i+1;j<drones.length;j++){
+      const a=drones[i],b=drones[j],key=a.id+'-'+b.id;
+      if(a.alive&&b.alive&&Math.hypot(a.x-b.x,a.y-b.y)<2.5){
+        currentPairs.add(key);
+        if(!activeConflictPairs.has(key))collisionEvents++;
+      }
+    }
+    activeConflictPairs=currentPairs;
+  }
+
+  if(Math.floor(t)>hist.length-1)hist.push(seen/(N*N)*100);
+  const found=surv.filter(s=>s.found).length,alive=drones.some(d=>d.alive);
+  if(found===surv.length||!alive||seen>=N*N*.995){
+    done=true;running=false;$('run').textContent='Start';
+    const ok=found===surv.length;
+    $('msg').style.color=ok?'var(--ok)':'var(--warn)';
+    $('msg').textContent=ok?'All survivors found in '+Math.round(t)+'s':'Mission ended: '+found+' of '+surv.length+' found';
+    $('last').textContent='Last run: '+cfg.strat+', '+cfg.n+' drones, '+found+'/'+surv.length+' found, '+Math.round(seen/(N*N)*100)+'% covered, '+Math.round(t)+'s; handoffs '+handoffs+'.';
+  }
+}
+
+function stats(){
+  $('sCov').textContent=Math.round(seen/(N*N)*100)+'%';
+  $('sFound').textContent=surv.filter(s=>s.found).length+'/'+surv.length;
+  $('sTime').textContent=Math.round(t)+'s';
+  $('sAct').textContent=drones.filter(d=>d.alive).length+'/'+drones.length;
+  $('sHandoffs').textContent=handoffs;
+  $('sRecovered').textContent=(failedWaypointTotal?Math.round(recoveredWaypointTotal/failedWaypointTotal*100):0)+'%';
+  $('sBattery').textContent=(initialFleetBattery?Math.round((1-drones.reduce((a,d)=>a+Math.max(0,d.bat),0)/initialFleetBattery)*100):0)+'%';
+  $('sCollisions').textContent=collisionEvents;
+  $('sDetours').textContent=detourCount;
+  $('sReplans').textContent=replanCount;
+}
+
+function fit(c){const r=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;if(c.width!==Math.round(w*r)){c.width=Math.round(w*r);c.height=Math.round(h*r)}return c.width/ (c===map?W:1)}
+
+function draw(){
+  const k=fit(map);cx.setTransform(1,0,0,1,0,0);cx.clearRect(0,0,map.width,map.height);
+  cx.fillStyle=css('--cov');
+  for(let j=0;j<N;j++)for(let i=0;i<N;i++)if(grid[j*N+i])cx.fillRect(i*CS*k,j*CS*k,CS*k+1,CS*k+1);
+  cx.fillStyle=css('--mute');cx.fillRect(W/2*k-14*k/2,W*k-3*k,14*k,3*k);
+  for(const h of haz){cx.globalAlpha=.25;cx.fillStyle=css('--warn');cx.beginPath();cx.arc(h.x*k,h.y*k,h.r*k,0,7);cx.fill();cx.globalAlpha=.7;cx.strokeStyle=css('--warn');cx.setLineDash([4,4]);cx.stroke();cx.setLineDash([])}
+  cx.globalAlpha=1;
+  for(const s of surv){cx.fillStyle=s.found?css('--ok'):css('--warn');cx.beginPath();cx.arc(s.x*k,s.y*k,1.3*k,0,7);cx.fill()}
+  for(const d of drones){
+    cx.globalAlpha=d.alive?1:.3;
+    cx.strokeStyle=css('--accent');cx.lineWidth=1;cx.globalAlpha*=.35;cx.beginPath();cx.arc(d.x*k,d.y*k,cfg.sr*k,0,7);cx.stroke();
+    cx.globalAlpha=d.alive?1:.3;cx.fillStyle=css('--drone');cx.beginPath();cx.arc(d.x*k,d.y*k,1.2*k,0,7);cx.fill();
+  }
+  cx.globalAlpha=1;
+  fit(ch);cc.setTransform(1,0,0,1,0,0);cc.clearRect(0,0,ch.width,ch.height);
+  cc.strokeStyle=css('--line');cc.lineWidth=1;cc.strokeRect(.5,.5,ch.width-1,ch.height-1);
+  cc.strokeStyle=css('--accent');cc.lineWidth=2*(devicePixelRatio||1);cc.beginPath();
+  const mx=Math.max(60,hist.length-1);
+  hist.forEach((v,i)=>{const x=i/mx*ch.width,y=ch.height-v/100*(ch.height-6)-3;i?cc.lineTo(x,y):cc.moveTo(x,y)});cc.stroke();
+}
+
+function loop(ts){
+  if(running){
+    const dt=Math.min((ts-last)/1000,.1)*(+$('pb').value);last=ts;
+    for(let a=0;a<dt;a+=.1)step(Math.min(.1,dt-a)||.1);
+    draw();stats();
+  }
+  requestAnimationFrame(loop);
+}
+function applyScenario(){
+  const presets={
+    baseline:{n:8,spd:6,sr:8,bat:360,wind:0,sv:6,hz:0,fail:0,strat:'sector',avoid:'on',separation:'on',hazEvent:0},
+    failure:{n:5,spd:6,sr:8,bat:360,wind:.5,sv:8,hz:1,fail:3,strat:'sector',avoid:'on',separation:'on',hazEvent:0},
+    hazard:{n:6,spd:6,sr:8,bat:420,wind:1,sv:8,hz:5,fail:0,strat:'sector',avoid:'on',separation:'on',hazEvent:60},
+    combined:{n:5,spd:6,sr:8,bat:420,wind:1,sv:10,hz:3,fail:3,strat:'sector',avoid:'on',separation:'on',hazEvent:60}
+  };
+  const v=presets[$('scenario').value];if(!v)return;
+  for(const [k,value] of Object.entries(v))$(k).value=value;
+  ['n','spd','sr','bat','wind','sv','hz','fail'].forEach(k=>$('v'+k).textContent=$(k).value);
+  reset();
+}
+$('scenario').addEventListener('change',applyScenario);
+$('run').onclick=()=>{if(done)reset();running=!running;last=performance.now();$('run').textContent=running?'Pause':'Resume'};
+$('rst').onclick=reset;
+['n','spd','sr','bat','wind','sv','hz','fail','strat','avoid','separation','hazEvent'].forEach(k=>$(k).addEventListener('change',()=>{$('scenario').value='custom';reset()}));
+addEventListener('resize',draw);
+reset();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
